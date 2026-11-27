@@ -1840,6 +1840,7 @@
   }
 
   let pointsWithoutHoddi = false;
+  let achillesWithoutHoddi = false;
   let lastSeasonAgg = null;
 
   // Season table rows + rank labels, the ranking every "Stig" calculation
@@ -1978,8 +1979,31 @@
       return v && v.played > 0 ? v.wins / v.played : 0;
     }
 
-    const achillesRows = playerRows.map((p) => {
-      const opps = nemesis[p.id] || {};
+    // "Án Hödda": games where a player had Höddi as partner don't count
+    // for that player (opponent side rebuilt from the game list without
+    // them; Höddi can't be their partner heel), and Höddi has no row.
+    const achHoddi = achillesWithoutHoddi ? hoddiRosterId() : null;
+    let achNemesis = nemesis;
+    if (achHoddi) {
+      achNemesis = {};
+      (games || []).forEach((g) => {
+        [[g.winners, g.losers, false], [g.losers, g.winners, true]].forEach(([team, opp, lost]) => {
+          team.forEach((x, k) => {
+            if (!x || x === achHoddi || team[1 - k] === achHoddi) return;
+            opp.forEach((y) => {
+              if (!y) return;
+              if (!achNemesis[x]) achNemesis[x] = {};
+              if (!achNemesis[x][y]) achNemesis[x][y] = { gamesAgainst: 0, lossesToOpp: 0 };
+              achNemesis[x][y].gamesAgainst += 1;
+              if (lost) achNemesis[x][y].lossesToOpp += 1;
+            });
+          });
+        });
+      });
+    }
+
+    const achillesRows = playerRows.filter((p) => p.id !== achHoddi).map((p) => {
+      const opps = achNemesis[p.id] || {};
       let bestOpp = null;
       Object.entries(opps).forEach(([oppId, v]) => {
         if (v.gamesAgainst < 1) return;
@@ -2002,7 +2026,7 @@
         let partnerId = null;
         if (pair.a === p.id) partnerId = pair.b;
         else if (pair.b === p.id) partnerId = pair.a;
-        if (!partnerId || pair.played < 1) return;
+        if (!partnerId || pair.played < 1 || partnerId === achHoddi) return;
         const losses = pair.played - pair.wins;
         const lossRate = losses / pair.played;
         const score = lossRate * (1 + overallPct(partnerId));
@@ -2095,6 +2119,10 @@
       `).join('') : '<p class="empty-hint">Engin gögn ennþá.</p>'}
 
       <h3 class="stats-subhead">Achilles hæll</h3>
+      ${hoddiId ? `<div class="pts-head">
+        <p class="empty-hint">${achillesWithoutHoddi ? 'Leikir með Hödda í liði telja ekki.' : ''}</p>
+        <button class="btn ${achillesWithoutHoddi ? 'reshuffle' : ''}" id="achilles-no-hoddi-btn" type="button">Án Hödda${achillesWithoutHoddi ? ' ✓' : ''}</button>
+      </div>` : ''}
       <div class="table-scroll">
         <table class="nem-table">
           <thead>
@@ -2117,6 +2145,13 @@
     const noHoddiBtn = document.getElementById('points-no-hoddi-btn');
     if (noHoddiBtn) {
       noHoddiBtn.addEventListener('click', toggleNoHoddi);
+    }
+    const achBtn = document.getElementById('achilles-no-hoddi-btn');
+    if (achBtn) {
+      achBtn.addEventListener('click', () => {
+        achillesWithoutHoddi = !achillesWithoutHoddi;
+        renderSeasonStats(lastSeasonAgg);
+      });
     }
   }
 

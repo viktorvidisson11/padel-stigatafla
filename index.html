@@ -1841,6 +1841,7 @@
 
   let pointsWithoutHoddi = false;
   let achillesWithoutHoddi = false;
+  let winPctWithoutHoddi = false;
   let lastSeasonAgg = null;
 
   // Season table rows + rank labels, the ranking every "Stig" calculation
@@ -2075,6 +2076,25 @@
         </div>
       `).join('')}
     ` : '';
+    // "Án Hödda" for the win-rate table only: games where a player had
+    // Höddi as partner don't count for them, and Höddi has no row. The
+    // season ranking used by "Stig" is unaffected.
+    let winRows = playerRows;
+    if (winPctWithoutHoddi && hoddiId) {
+      const wAgg = {};
+      (games || []).forEach((g) => {
+        [[g.winners, 1], [g.losers, 0]].forEach(([team, won]) => {
+          team.forEach((x, k) => {
+            if (!x || x === hoddiId || team[1 - k] === hoddiId) return;
+            if (!wAgg[x]) wAgg[x] = { wins: 0, played: 0 };
+            wAgg[x].played += 1;
+            wAgg[x].wins += won;
+          });
+        });
+      });
+      winRows = seasonRanking(wAgg).rows;
+    }
+    const winLabels = rankLabels(winRows, pctKey);
     const topPairs = pairRows.slice(0, 5);
     const pairLabels = rankLabels(topPairs, pctKey);
 
@@ -2097,12 +2117,15 @@
 
     box.innerHTML = `
       <h3 class="stats-subhead">Sigurhlutfall leikmanna</h3>
-      ${playerRows.map((p, i) => `
-        <div class="lb-row ${playerLabels[i] === playerLabels[0] ? 'first' : ''}">
-          <div class="lb-rank">${playerLabels[i]}</div>
+      ${hoddiId ? `<div class="pts-head">
+        <p class="empty-hint">${winPctWithoutHoddi ? 'Leikir með Hödda í liði telja ekki.' : ''}</p>
+        <button class="btn ${winPctWithoutHoddi ? 'reshuffle' : ''}" id="winpct-no-hoddi-btn" type="button">Án Hödda${winPctWithoutHoddi ? ' ✓' : ''}</button>
+      </div>` : ''}
+      ${winRows.map((p, i) => `
+        <div class="lb-row pts ${winLabels[i] === winLabels[0] ? 'first' : ''}">
+          <div class="lb-rank">${winLabels[i]}</div>
           <div class="lb-name">${escapeHtml(p.name)}</div>
-          <div></div>
-          <div class="lb-record">${Math.round(p.pct * 100)}%&nbsp;(${p.wins}/${p.played})</div>
+          <div class="lb-record" style="font-weight:400;color:var(--muted);font-size:0.82rem;">${Math.round(p.pct * 100)}%&nbsp;(${p.wins}/${p.played})</div>
         </div>
       `).join('')}
 
@@ -2145,6 +2168,13 @@
     const noHoddiBtn = document.getElementById('points-no-hoddi-btn');
     if (noHoddiBtn) {
       noHoddiBtn.addEventListener('click', toggleNoHoddi);
+    }
+    const winBtn = document.getElementById('winpct-no-hoddi-btn');
+    if (winBtn) {
+      winBtn.addEventListener('click', () => {
+        winPctWithoutHoddi = !winPctWithoutHoddi;
+        renderSeasonStats(lastSeasonAgg);
+      });
     }
     const achBtn = document.getElementById('achilles-no-hoddi-btn');
     if (achBtn) {

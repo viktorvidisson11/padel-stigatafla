@@ -1337,7 +1337,9 @@
       currentSessionCreatedAt = data.createdAt || currentSessionCreatedAt;
       state = sanitize(data);
       try { localStorage.setItem(LOCAL_KEY, JSON.stringify(state)); } catch (e) {}
+      updateCachedCurrentSession(id, state);
       renderAll();
+      refreshVisibleStats();
       renderSetup();
       renderSessionInfo();
       setStatus('Í beinni', true);
@@ -1484,6 +1486,7 @@
         sessionSnapshot: snapshot,
       });
       await deleteDoc(sessionDocRef(s.id));
+      refreshSessionsCache().catch(() => {});
       document.getElementById('history-list').hidden = true;
       document.getElementById('history-select').value = '';
       await populateHistoryDropdown();
@@ -1511,6 +1514,7 @@
         restoredFromAuditId: auditId,
         deletedAt: Date.now(),
       });
+      refreshSessionsCache().catch(() => {});
       await populateHistoryDropdown();
       return ref.id;
     } catch (e) {
@@ -1582,7 +1586,6 @@
         </div>
       `;
 
-    if (!seasonRankCache) ensureSeasonRanks(seasonRankKey);
     const npRows = isNightOver(sanitized) ? nightPointsFor(sanitized) : null;
     const nightPtsHtml = npRows && npRows.length
       ? `<h2 class="label" style="margin-top:16px;">Stig</h2>${nightPointsHtml(npRows)}` : '';
@@ -1673,6 +1676,80 @@
 
   function setRosterFromSnap(snap) {
     rosterCache = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name));
+    try { localStorage.setItem(ROSTER_CACHE_KEY, JSON.stringify(rosterCache)); } catch (e) {}
+  }
+
+  // Season stats cache. Every night's games are kept on this device (only
+  // the fields the stats need), so "Sækja tölfræði" and the night "Stig"
+  // card render instantly instead of waiting on Firestore. The live
+  // current night always comes from the onSnapshot state, so the stats
+  // recompute on their own the moment a result is entered; the full
+  // sessions list is re-fetched quietly in the background on page load
+  // and after a night is deleted or restored.
+  const ROSTER_CACHE_KEY = 'padel-roster-cache-v1';
+  const SESSIONS_CACHE_KEY = 'padel-sessions-cache-v1';
+  let sessionsCache = null;
+  let sessionsFetching = null;
+  let statsOpen = false;
+  try {
+    sessionsCache = JSON.parse(localStorage.getItem(SESSIONS_CACHE_KEY) || 'null');
+    if (!rosterCache.length) rosterCache = JSON.parse(localStorage.getItem(ROSTER_CACHE_KEY) || '[]');
+  } catch (e) { sessionsCache = null; }
+
+  function slimSession(d) {
+    return {
+      rosterIds: Array.isArray(d.rosterIds) ? d.rosterIds : null,
+      schedule: Array.isArray(d.schedule) ? d.schedule.map((r) => ({ teamA: r.teamA, teamB: r.teamB })) : null,
+      results: Array.isArray(d.results) ? d.results : null,
+    };
+  }
+
+  function saveSessionsCache() {
+    try { localStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify(sessionsCache)); } catch (e) {}
+  }
+
+  // Keeps the cached copy of the live night current, so switching to a
+  // new night never falls back to a stale copy of the previous one.
+  function updateCachedCurrentSession(id, data) {
+    if (!sessionsCache || !id) return;
+    const entry = { id, data: slimSession(data) };
+    const i = sessionsCache.findIndex((x) => x.id === id);
+    if (i === -1) sessionsCache.push(entry); else sessionsCache[i] = entry;
+    saveSessionsCache();
+  }
+
+  function refreshSessionsCache() {
+    if (!db) return Promise.resolve();
+    if (sessionsFetching) return sessionsFetching;
+    sessionsFetching = (async () => {
+      try {
+        const snap = await getDocs(collection(db, 'sessions'));
+        sessionsCache = snap.docs.map((d) => ({ id: d.id, data: slimSession(d.data()) }));
+        saveSessionsCache();
+        onStatsDataChanged();
+      } finally {
+        sessionsFetching = null;
+      }
+    })();
+    return sessionsFetching;
+  }
+
+  function statsSessions() {
+    const list = (sessionsCache || []).filter((x) => x.id !== currentSessionId);
+    if (currentSessionId) list.push({ id: currentSessionId, data: state });
+    return list;
+  }
+
+  function onStatsDataChanged() {
+    renderNightPoints();
+    refreshVisibleStats();
+    const sel = document.getElementById('history-select');
+    if (sel && sel.value && !document.getElementById('history-list').hidden) sel.dispatchEvent(new Event('change'));
+  }
+
+  function refreshVisibleStats() {
+    if (!statsOpen || !sessionsCache) return;
+    renderSeasonStats(computeSeasonStatsFrom(statsSessions()));
   }
 
   // A Firestore listener that errors is closed for good — e.g. a tab
@@ -1705,11 +1782,7 @@
   // most often, which can surface fun asymmetries a simple overall
   // ranking hides (e.g. a bottom-of-the-table player who nonetheless
   // has your number).
-  async function computeSeasonStats() {
-    // Names come from the roster; if it hasn't loaded yet, fetch it now
-    // rather than render the whole table as "??".
-    if (!rosterCache.length) setRosterFromSnap(await getDocs(collection(db, 'roster')));
-    const snap = await getDocs(collection(db, 'sessions'));
+  function computeSeasonStatsFrom(sessionList) {
     const playerAgg = {};
     const pairAgg = {};
     const nemesis = {};
@@ -1728,8 +1801,7 @@
       if (!freeRiderAgg[id]) freeRiderAgg[id] = { withHoddi: 0, played: 0 };
     }
 
-    snap.forEach((docSnap) => {
-      const s = docSnap.data();
+    sessionList.forEach(({ id: sessionId, data: s }) => {
       if (!Array.isArray(s.rosterIds) || !Array.isArray(s.schedule) || !Array.isArray(s.results)) return;
       const hoddiIdx = hoddiId ? s.rosterIds.indexOf(hoddiId) : -1;
       s.schedule.forEach((r, i) => {
@@ -1742,7 +1814,7 @@
         const teamA = r.teamA.map((idx) => s.rosterIds[idx]);
         const teamB = r.teamB.map((idx) => s.rosterIds[idx]);
         const winners = result === 'A' ? teamA : teamB;
-        games.push({ session: docSnap.id, winners, losers: result === 'A' ? teamB : teamA });
+        games.push({ session: sessionId, winners, losers: result === 'A' ? teamB : teamA });
 
         [...teamA, ...teamB].forEach((id) => { if (id) { ensurePlayer(id); playerAgg[id].played += 1; } });
         winners.forEach((id) => { if (id) playerAgg[id].wins += 1; });
@@ -1930,10 +2002,6 @@
   // table, but only that night's games. The season ranking needs every
   // session, so it's fetched in the background and re-fetched whenever
   // the current night's results change.
-  let seasonRankCache = null;
-  let seasonRankKey = null;
-  let seasonRankLoading = false;
-  let seasonRankFailedAt = 0;
 
   function nightGamesFor(s) {
     const games = [];
@@ -1949,29 +2017,11 @@
   }
 
   function nightPointsFor(s) {
-    if (!seasonRankCache) return null;
+    if (!sessionsCache) { refreshSessionsCache().catch(() => {}); return null; }
+    const ranks = seasonRanking(computeSeasonStatsFrom(statsSessions()).playerAgg);
     const hoddiId = hoddiRosterId();
-    return computeSeasonPoints(seasonRankCache.rows, seasonRankCache.labels, nightGamesFor(s),
+    return computeSeasonPoints(ranks.rows, ranks.labels, nightGamesFor(s),
       hoddiId, hoddiMode.points);
-  }
-
-  async function ensureSeasonRanks(key) {
-    if (!db || seasonRankLoading || (seasonRankCache && seasonRankKey === key)) return;
-    if (Date.now() - seasonRankFailedAt < 30000) return;
-    seasonRankLoading = true;
-    try {
-      const agg = await computeSeasonStats();
-      seasonRankCache = seasonRanking(agg.playerAgg);
-      seasonRankKey = key;
-    } catch (e) {
-      seasonRankFailedAt = Date.now(); // card stays as-is; retried later
-      return;
-    } finally {
-      seasonRankLoading = false;
-    }
-    renderNightPoints();
-    const sel = document.getElementById('history-select');
-    if (sel && sel.value && !document.getElementById('history-list').hidden) sel.dispatchEvent(new Event('change'));
   }
 
   function nightPointsHtml(rows) {
@@ -1995,8 +2045,6 @@
     const card = document.getElementById('night-points-card');
     if (!card) return;
     if (!isNightOver(state) || !state.schedule.length) { card.hidden = true; return; }
-    const key = `${currentSessionId}|${state.results.join(',')}`;
-    if (!seasonRankCache || seasonRankKey !== key) ensureSeasonRanks(key);
     const rows = nightPointsFor(state);
     if (!rows || !rows.length) { card.hidden = true; return; }
     card.hidden = false;
@@ -2197,13 +2245,19 @@
   }
 
   document.getElementById('load-stats-btn').addEventListener('click', async () => {
-    if (!db) { showError('Þarf nettengingu fyrir tölfræði'); return; }
     const box = document.getElementById('stats-content');
     box.hidden = false;
+    statsOpen = true;
+    if (sessionsCache && rosterCache.length) {
+      refreshVisibleStats(); // instant, from this device's copy
+      return;
+    }
+    if (!db) { showError('Þarf nettengingu fyrir tölfræði'); return; }
     box.innerHTML = '<p class="empty-hint">Reikna...</p>';
     try {
-      const agg = await computeSeasonStats();
-      renderSeasonStats(agg);
+      if (!rosterCache.length) setRosterFromSnap(await getDocs(collection(db, 'roster')));
+      await refreshSessionsCache();
+      refreshVisibleStats();
     } catch (e) {
       box.innerHTML = '<p class="empty-hint">Ekki tókst að sækja tölfræði.</p>';
     }
@@ -3213,4 +3267,5 @@
   renderSessionInfo();
   subscribeRoster();
   initFirestoreSync();
+  refreshSessionsCache().catch(() => {});
 </script>

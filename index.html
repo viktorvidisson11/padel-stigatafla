@@ -403,6 +403,8 @@
   .lb-row.pts .lb-record { white-space: nowrap; text-align: right; font-size: 0.95rem; color: var(--ink); font-weight: 600; }
   .lb-row.pts .lb-record small { font-size: 0.72rem; color: var(--muted); font-weight: 400; }
   .lb-sub { display: block; font-size: 0.74rem; font-weight: 400; color: var(--muted); margin-top: 1px; }
+  .hoddi-seg { display: flex; gap: 4px; margin: 0 0 6px; }
+  .hoddi-seg .btn { flex: 1; padding: 6px 4px; font-size: 0.74rem; white-space: nowrap; }
   .pts-head { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
   .pts-head .empty-hint { margin: 0; flex: 1; font-size: 0.78rem; }
   .pts-head .btn { flex: none; padding: 6px 10px; font-size: 0.78rem; white-space: nowrap; }
@@ -1586,7 +1588,7 @@
       ? `<h2 class="label" style="margin-top:16px;">Stig</h2>${nightPointsHtml(npRows)}` : '';
 
     box.innerHTML = headingHtml + standingsHtml + freeRidersHtml + nightPtsHtml + deleteHtml;
-    wireNoHoddiButtons(box);
+    wireHoddiSegs(box);
 
     if (!isCurrent) {
       const reasonInput = document.getElementById('delete-reason');
@@ -1798,10 +1800,10 @@
   // current season table, so old games re-score as the table moves.
   // Guests have no season rank and count as the middle rank.
   // Only won games score; ranked by average per game played.
-  // `excludeId` ("Án Hödda"): games where a player had that player as a
-  // partner don't count for them at all — no points, and not counted in
-  // their games or nights — and that player is left out of the table.
-  function computeSeasonPoints(playerRows, labels, games, excludeId) {
+  // `hid`/`mode`: the Höddi filter (see hoddiCounts) — a game that
+  // doesn't count for a player gives no points and isn't counted in
+  // their games or nights.
+  function computeSeasonPoints(playerRows, labels, games, hid, mode) {
     const n = playerRows.length;
     const rank = {};
     playerRows.forEach((p, i) => {
@@ -1810,11 +1812,7 @@
     });
     const rankOf = (id) => (id && rank[id] !== undefined ? rank[id] : (n + 1) / 2);
     const agg = {};
-    const partnerOf = (g, id) => {
-      const team = g.winners.includes(id) ? g.winners : g.losers;
-      return team[0] === id ? team[1] : team[0];
-    };
-    const counts = (g, id) => !excludeId || (id !== excludeId && partnerOf(g, id) !== excludeId);
+    const counts = (g, id) => hoddiCounts(g, id, hid, mode);
     games.forEach((g) => {
       [...g.winners, ...g.losers].forEach((id) => {
         if (!id || rank[id] === undefined || !counts(g, id)) return;
@@ -1839,9 +1837,83 @@
     })).sort((a, b) => b.perGame - a.perGame || b.points - a.points);
   }
 
-  let pointsWithoutHoddi = false;
-  let achillesWithoutHoddi = false;
-  let winPctWithoutHoddi = false;
+  // Höddi filter per table: 0 = allir, 1 = án Hödda í liði (games where
+  // he was your partner don't count for you), 2 = án Hödda alveg (no game
+  // he played in counts for anyone). In 1 and 2 Höddi has no row.
+  const hoddiMode = { win: 0, points: 0, pairs: 0, achilles: 0 };
+
+  function hoddiCounts(g, id, hid, mode) {
+    if (!hid || !mode) return true;
+    if (id === hid) return false;
+    if (mode === 2) return !g.winners.includes(hid) && !g.losers.includes(hid);
+    const team = g.winners.includes(id) ? g.winners : g.losers;
+    return !team.includes(hid);
+  }
+
+  function hoddiSeg(key) {
+    if (!hoddiRosterId()) return '';
+    const m = hoddiMode[key];
+    // Two independent-looking toggles; tapping the active one turns it off.
+    const b = (v, label) => `<button class="btn ${m === v ? 'reshuffle' : ''}" type="button" data-hoddi-key="${key}" data-hoddi-mode="${m === v ? 0 : v}">${label}${m === v ? ' ✓' : ''}</button>`;
+    return `<div class="hoddi-seg">${b(1, 'Án Hödda í liði')}${b(2, 'Án Hödda alveg')}</div>`;
+  }
+
+  function hoddiHint(key) {
+    const m = hoddiMode[key];
+    return m === 1 ? ' Leikir með Hödda í liði telja ekki.' : m === 2 ? ' Engir leikir sem Höddi spilaði telja.' : '';
+  }
+
+  // Win/pair/opponent tallies rebuilt from the game list, counting a game
+  // for a player only when `ok(g, id)` says so (a pair only when it counts
+  // for both).
+  function aggFromGames(games, ok) {
+    const playerAgg = {}; const pairAgg = {}; const nemesis = {};
+    games.forEach((g) => {
+      [[g.winners, g.losers, true], [g.losers, g.winners, false]].forEach(([team, opp, won]) => {
+        team.forEach((x) => {
+          if (!x || !ok(g, x)) return;
+          if (!playerAgg[x]) playerAgg[x] = { wins: 0, played: 0 };
+          playerAgg[x].played += 1;
+          if (won) playerAgg[x].wins += 1;
+          opp.forEach((y) => {
+            if (!y) return;
+            if (!nemesis[x]) nemesis[x] = {};
+            if (!nemesis[x][y]) nemesis[x][y] = { gamesAgainst: 0, lossesToOpp: 0 };
+            nemesis[x][y].gamesAgainst += 1;
+            if (!won) nemesis[x][y].lossesToOpp += 1;
+          });
+        });
+        if (team[0] && team[1] && ok(g, team[0]) && ok(g, team[1])) {
+          const key = pairKey(team[0], team[1]);
+          if (!pairAgg[key]) pairAgg[key] = { wins: 0, played: 0, a: team[0], b: team[1] };
+          pairAgg[key].played += 1;
+          if (won) pairAgg[key].wins += 1;
+        }
+      });
+    });
+    return { playerAgg, pairAgg, nemesis };
+  }
+
+  function filteredAgg(key, games) {
+    const hid = hoddiRosterId();
+    const mode = hoddiMode[key];
+    return aggFromGames(games || [], (g, id) => hoddiCounts(g, id, hid, mode));
+  }
+
+  function setHoddiMode(key, mode) {
+    hoddiMode[key] = mode;
+    if (key === 'points') {
+      renderNightPoints();
+      const sel = document.getElementById('history-select');
+      if (sel && sel.value && !document.getElementById('history-list').hidden) sel.dispatchEvent(new Event('change'));
+    }
+    if (lastSeasonAgg && !document.getElementById('stats-content').hidden) renderSeasonStats(lastSeasonAgg);
+  }
+
+  function wireHoddiSegs(root) {
+    root.querySelectorAll('[data-hoddi-key]').forEach((b) => b.addEventListener('click', () =>
+      setHoddiMode(b.dataset.hoddiKey, Number(b.dataset.hoddiMode))));
+  }
   let lastSeasonAgg = null;
 
   // Season table rows + rank labels, the ranking every "Stig" calculation
@@ -1880,7 +1952,7 @@
     if (!seasonRankCache) return null;
     const hoddiId = hoddiRosterId();
     return computeSeasonPoints(seasonRankCache.rows, seasonRankCache.labels, nightGamesFor(s),
-      pointsWithoutHoddi && hoddiId ? hoddiId : null);
+      hoddiId, hoddiMode.points);
   }
 
   async function ensureSeasonRanks(key) {
@@ -1905,12 +1977,9 @@
   function nightPointsHtml(rows) {
     const fmt1 = (x) => (Math.round(x * 10) / 10).toLocaleString('is-IS');
     const labels = rankLabels(rows, (x) => Math.round(x.perGame * 10));
-    const hoddiId = hoddiRosterId();
     return `
-      <div class="pts-head">
-        <p class="empty-hint">Sæti úr tímabilstöflunni, bara leikir kvöldsins.${pointsWithoutHoddi ? ' Leikir með Hödda telja ekki.' : ''}</p>
-        ${hoddiId ? `<button class="btn ${pointsWithoutHoddi ? 'reshuffle' : ''} night-no-hoddi-btn" type="button">Án Hödda${pointsWithoutHoddi ? ' ✓' : ''}</button>` : ''}
-      </div>
+      ${hoddiSeg('points')}
+      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Sæti úr tímabilstöflunni, bara leikir kvöldsins.${hoddiHint('points')}</p>
       ${rows.map((p, i) => `
         <div class="lb-row pts ${labels[i] === labels[0] ? 'first' : ''}">
           <div class="lb-rank">${labels[i]}</div>
@@ -1921,17 +1990,6 @@
     `;
   }
 
-  function toggleNoHoddi() {
-    pointsWithoutHoddi = !pointsWithoutHoddi;
-    renderNightPoints();
-    if (lastSeasonAgg && !document.getElementById('stats-content').hidden) renderSeasonStats(lastSeasonAgg);
-    const sel = document.getElementById('history-select');
-    if (sel && sel.value) sel.dispatchEvent(new Event('change'));
-  }
-
-  function wireNoHoddiButtons(root) {
-    root.querySelectorAll('.night-no-hoddi-btn').forEach((b) => b.addEventListener('click', toggleNoHoddi));
-  }
 
   function renderNightPoints() {
     const card = document.getElementById('night-points-card');
@@ -1944,7 +2002,7 @@
     card.hidden = false;
     const list = document.getElementById('night-points-list');
     list.innerHTML = nightPointsHtml(rows);
-    wireNoHoddiButtons(list);
+    wireHoddiSegs(list);
   }
 
   function renderSeasonStats(seasonAgg) {
@@ -1958,9 +2016,10 @@
     // on percentage.
     const playerRows = seasonRanking(playerAgg).rows;
 
-    const pairRows = Object.values(pairAgg)
+    const pairRowsFrom = (agg) => Object.values(agg)
       .map((v) => ({ names: `${rosterName(v.a)} & ${rosterName(v.b)}`, wins: v.wins, played: v.played, pct: v.wins / v.played }))
       .sort((a, b) => b.pct - a.pct || b.wins - a.wins);
+    const pairRows = pairRowsFrom(pairAgg);
 
     // Handicap-adjusted, golf-style: an outcome counts for more when it's
     // more surprising given the other player's own overall strength, and
@@ -1980,28 +2039,12 @@
       return v && v.played > 0 ? v.wins / v.played : 0;
     }
 
-    // "Án Hödda": games where a player had Höddi as partner don't count
-    // for that player (opponent side rebuilt from the game list without
-    // them; Höddi can't be their partner heel), and Höddi has no row.
-    const achHoddi = achillesWithoutHoddi ? hoddiRosterId() : null;
-    let achNemesis = nemesis;
-    if (achHoddi) {
-      achNemesis = {};
-      (games || []).forEach((g) => {
-        [[g.winners, g.losers, false], [g.losers, g.winners, true]].forEach(([team, opp, lost]) => {
-          team.forEach((x, k) => {
-            if (!x || x === achHoddi || team[1 - k] === achHoddi) return;
-            opp.forEach((y) => {
-              if (!y) return;
-              if (!achNemesis[x]) achNemesis[x] = {};
-              if (!achNemesis[x][y]) achNemesis[x][y] = { gamesAgainst: 0, lossesToOpp: 0 };
-              achNemesis[x][y].gamesAgainst += 1;
-              if (lost) achNemesis[x][y].lossesToOpp += 1;
-            });
-          });
-        });
-      });
-    }
+    // Höddi filter: tallies rebuilt from the game list; baselines
+    // (overallPct) stay the full-season ones.
+    const achHoddi = hoddiMode.achilles ? hoddiRosterId() : null;
+    const achAgg = achHoddi ? filteredAgg('achilles', games) : null;
+    const achNemesis = achAgg ? achAgg.nemesis : nemesis;
+    const achPairAgg = achAgg ? achAgg.pairAgg : pairAgg;
 
     const achillesRows = playerRows.filter((p) => p.id !== achHoddi).map((p) => {
       const opps = achNemesis[p.id] || {};
@@ -2023,11 +2066,11 @@
       });
 
       let bestPartner = null;
-      Object.values(pairAgg).forEach((pair) => {
+      Object.values(achPairAgg).forEach((pair) => {
         let partnerId = null;
         if (pair.a === p.id) partnerId = pair.b;
         else if (pair.b === p.id) partnerId = pair.a;
-        if (!partnerId || pair.played < 1 || partnerId === achHoddi) return;
+        if (!partnerId || pair.played < 1) return;
         const losses = pair.played - pair.wins;
         const lossRate = losses / pair.played;
         const score = lossRate * (1 + overallPct(partnerId));
@@ -2060,14 +2103,12 @@
     const fmt1 = (x) => (Math.round(x * 10) / 10).toLocaleString('is-IS');
     const hoddiId = hoddiRosterId();
     const pointRows = computeSeasonPoints(playerRows, playerLabels, games || [],
-      pointsWithoutHoddi && hoddiId ? hoddiId : null);
+      hoddiId, hoddiMode.points);
     const pointLabels = rankLabels(pointRows, (x) => Math.round(x.perGame * 10));
     const pointsHtml = pointRows.length ? `
       <h3 class="stats-subhead">Stig — meðaltal per leik</h3>
-      <div class="pts-head">
-        <p class="empty-hint">Bara unnir leikir: sæti meðspilara + (${playerRows.length + 1} − sæti) per mótspilara.${pointsWithoutHoddi ? ' Leikir með Hödda telja ekki.' : ''}</p>
-        ${hoddiId ? `<button class="btn ${pointsWithoutHoddi ? 'reshuffle' : ''}" id="points-no-hoddi-btn" type="button">Án Hödda${pointsWithoutHoddi ? ' ✓' : ''}</button>` : ''}
-      </div>
+      ${hoddiSeg('points')}
+      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Bara unnir leikir: sæti meðspilara + (${playerRows.length + 1} − sæti) per mótspilara.${hoddiHint('points')}</p>
       ${pointRows.map((p, i) => `
         <div class="lb-row pts ${pointLabels[i] === pointLabels[0] ? 'first' : ''}">
           <div class="lb-rank">${pointLabels[i]}</div>
@@ -2079,23 +2120,12 @@
     // "Án Hödda" for the win-rate table only: games where a player had
     // Höddi as partner don't count for them, and Höddi has no row. The
     // season ranking used by "Stig" is unaffected.
-    let winRows = playerRows;
-    if (winPctWithoutHoddi && hoddiId) {
-      const wAgg = {};
-      (games || []).forEach((g) => {
-        [[g.winners, 1], [g.losers, 0]].forEach(([team, won]) => {
-          team.forEach((x, k) => {
-            if (!x || x === hoddiId || team[1 - k] === hoddiId) return;
-            if (!wAgg[x]) wAgg[x] = { wins: 0, played: 0 };
-            wAgg[x].played += 1;
-            wAgg[x].wins += won;
-          });
-        });
-      });
-      winRows = seasonRanking(wAgg).rows;
-    }
+    const winRows = hoddiMode.win && hoddiId
+      ? seasonRanking(filteredAgg('win', games).playerAgg).rows : playerRows;
     const winLabels = rankLabels(winRows, pctKey);
-    const topPairs = pairRows.slice(0, 5);
+    const shownPairRows = hoddiMode.pairs && hoddiId
+      ? pairRowsFrom(filteredAgg('pairs', games).pairAgg) : pairRows;
+    const topPairs = shownPairRows.slice(0, 5);
     const pairLabels = rankLabels(topPairs, pctKey);
 
     const freeRiderRows = Object.entries(freeRiderAgg || {})
@@ -2117,10 +2147,8 @@
 
     box.innerHTML = `
       <h3 class="stats-subhead">Sigurhlutfall leikmanna</h3>
-      ${hoddiId ? `<div class="pts-head">
-        <p class="empty-hint">${winPctWithoutHoddi ? 'Leikir með Hödda í liði telja ekki.' : ''}</p>
-        <button class="btn ${winPctWithoutHoddi ? 'reshuffle' : ''}" id="winpct-no-hoddi-btn" type="button">Án Hödda${winPctWithoutHoddi ? ' ✓' : ''}</button>
-      </div>` : ''}
+      ${hoddiSeg('win')}
+      ${hoddiMode.win ? `<p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">${hoddiHint('win').trim()}</p>` : ''}
       ${winRows.map((p, i) => `
         <div class="lb-row pts ${winLabels[i] === winLabels[0] ? 'first' : ''}">
           <div class="lb-rank">${winLabels[i]}</div>
@@ -2132,6 +2160,8 @@
       ${pointsHtml}
 
       <h3 class="stats-subhead">Besta liðið saman</h3>
+      ${hoddiSeg('pairs')}
+      ${hoddiMode.pairs ? `<p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">${hoddiHint('pairs').trim()}</p>` : ''}
       ${topPairs.length ? topPairs.map((p, i) => `
         <div class="lb-row ${pairLabels[i] === pairLabels[0] ? 'first' : ''}">
           <div class="lb-rank">${pairLabels[i]}</div>
@@ -2142,10 +2172,8 @@
       `).join('') : '<p class="empty-hint">Engin gögn ennþá.</p>'}
 
       <h3 class="stats-subhead">Achilles hæll</h3>
-      ${hoddiId ? `<div class="pts-head">
-        <p class="empty-hint">${achillesWithoutHoddi ? 'Leikir með Hödda í liði telja ekki.' : ''}</p>
-        <button class="btn ${achillesWithoutHoddi ? 'reshuffle' : ''}" id="achilles-no-hoddi-btn" type="button">Án Hödda${achillesWithoutHoddi ? ' ✓' : ''}</button>
-      </div>` : ''}
+      ${hoddiSeg('achilles')}
+      ${hoddiMode.achilles ? `<p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">${hoddiHint('achilles').trim()}</p>` : ''}
       <div class="table-scroll">
         <table class="nem-table">
           <thead>
@@ -2165,24 +2193,7 @@
 
       ${freeRidersHtml}
     `;
-    const noHoddiBtn = document.getElementById('points-no-hoddi-btn');
-    if (noHoddiBtn) {
-      noHoddiBtn.addEventListener('click', toggleNoHoddi);
-    }
-    const winBtn = document.getElementById('winpct-no-hoddi-btn');
-    if (winBtn) {
-      winBtn.addEventListener('click', () => {
-        winPctWithoutHoddi = !winPctWithoutHoddi;
-        renderSeasonStats(lastSeasonAgg);
-      });
-    }
-    const achBtn = document.getElementById('achilles-no-hoddi-btn');
-    if (achBtn) {
-      achBtn.addEventListener('click', () => {
-        achillesWithoutHoddi = !achillesWithoutHoddi;
-        renderSeasonStats(lastSeasonAgg);
-      });
-    }
+    wireHoddiSegs(box);
   }
 
   document.getElementById('load-stats-btn').addEventListener('click', async () => {

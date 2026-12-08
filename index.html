@@ -240,6 +240,31 @@
 
   .nem-table tr:last-child td { border-bottom: none; }
 
+  .tvt-team {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tvt-team:last-of-type { border-bottom: none; }
+
+  .tvt-team summary {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0;
+    cursor: pointer;
+    font-size: 0.88rem;
+    list-style: none;
+  }
+
+  .tvt-team summary::-webkit-details-marker { display: none; }
+  .tvt-team summary::before { content: '▸'; color: var(--muted); margin-right: 6px; }
+  .tvt-team[open] summary::before { content: '▾'; }
+  .tvt-team summary .tvt-name { flex: 1; }
+  .tvt-team summary .tvt-rec { color: var(--muted); white-space: nowrap; }
+  .tvt-team .nem-table { margin: 0 0 8px 14px; width: calc(100% - 14px); }
+  .tvt-team .nem-table td:last-child { text-align: right; padding-right: 0; }
+  .tvt-win { font-weight: 600; }
+
   .setup-row {
     display: flex;
     align-items: center;
@@ -2053,6 +2078,52 @@
     wireHoddiSegs(list);
   }
 
+  // "Lið á móti liðum": every pair that has played together, with its
+  // record against each opposing pair. Games with a guest (no roster id)
+  // on either side are left out, since a guest pair can't be named.
+  function computeTeamVsTeam(games) {
+    const teams = {};
+    const ensure = (team) => {
+      const key = pairKey(team[0], team[1]);
+      if (!teams[key]) teams[key] = { key, a: team[0], b: team[1], wins: 0, losses: 0, opps: {} };
+      return teams[key];
+    };
+    (games || []).forEach((g) => {
+      const w = g.winners; const l = g.losers;
+      if (!w[0] || !w[1] || !l[0] || !l[1]) return;
+      const tw = ensure(w); const tl = ensure(l);
+      tw.wins += 1; tl.losses += 1;
+      if (!tw.opps[tl.key]) tw.opps[tl.key] = { a: tl.a, b: tl.b, wins: 0, losses: 0 };
+      if (!tl.opps[tw.key]) tl.opps[tw.key] = { a: tw.a, b: tw.b, wins: 0, losses: 0 };
+      tw.opps[tl.key].wins += 1;
+      tl.opps[tw.key].losses += 1;
+    });
+    const byGames = (x, y) => (y.wins + y.losses) - (x.wins + x.losses)
+      || (y.wins / (y.wins + y.losses)) - (x.wins / (x.wins + x.losses));
+    return Object.values(teams)
+      .map((t) => ({ ...t, opps: Object.values(t.opps).sort(byGames) }))
+      .sort(byGames);
+  }
+
+  function teamVsTeamHtml(games) {
+    const teams = computeTeamVsTeam(games);
+    if (!teams.length) return '';
+    const names = (t) => `${escapeHtml(rosterName(t.a))} & ${escapeHtml(rosterName(t.b))}`;
+    const rec = (t) => `<span class="${t.wins > t.losses ? 'tvt-win' : ''}">${t.wins}–${t.losses}</span>`;
+    return `
+      <h3 class="stats-subhead">Lið á móti liðum</h3>
+      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Sigrar–töp hvers liðs á móti hverju liði. Ýttu á lið til að sjá.</p>
+      ${teams.map((t) => `
+        <details class="tvt-team">
+          <summary><span class="tvt-name">${names(t)}</span><span class="tvt-rec">${rec(t)} · ${t.wins + t.losses} leikir</span></summary>
+          <table class="nem-table"><tbody>
+            ${t.opps.map((o) => `<tr><td>á móti ${names(o)}</td><td>${rec(o)}</td></tr>`).join('')}
+          </tbody></table>
+        </details>
+      `).join('')}
+    `;
+  }
+
   function renderSeasonStats(seasonAgg) {
     lastSeasonAgg = seasonAgg;
     const { playerAgg, pairAgg, nemesis, freeRiderAgg, games } = seasonAgg;
@@ -2218,6 +2289,8 @@
           <div class="lb-record">${Math.round(p.pct * 100)}%&nbsp;(${p.wins}/${p.played})</div>
         </div>
       `).join('') : '<p class="empty-hint">Engin gögn ennþá.</p>'}
+
+      ${teamVsTeamHtml(games)}
 
       <h3 class="stats-subhead">Achilles hæll</h3>
       ${hoddiSeg('achilles')}

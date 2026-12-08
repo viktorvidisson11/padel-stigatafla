@@ -245,6 +245,26 @@
     margin: 0 -4px;
   }
 
+  /* Wide screens: let the matrix break out of the 520px column and use
+     the window's width, centred on the card, so the whole table fits
+     when the screen allows. Phones keep the in-card scroller. */
+  @media (min-width: 640px) {
+    .tvt-scroll {
+      position: relative;
+      left: 50%;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100vw - 48px);
+      margin: 0;
+      padding: 10px 12px;
+      box-sizing: border-box;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+    }
+  }
+
   .tvt-table {
     border-collapse: separate;
     border-spacing: 0;

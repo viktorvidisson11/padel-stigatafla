@@ -2130,16 +2130,25 @@
       .sort(byGames);
   }
 
-  function teamVsTeamHtml(games) {
-    const teams = computeTeamVsTeam(games);
-    if (!teams.length) return '';
+  // Player filter for "Lið á móti liðum": '' = every team, otherwise
+  // only that player's teams, and only the opponents they actually met.
+  let tvtPlayer = '';
+  let tvtGames = [];
+
+  function teamVsTeamTable(games) {
+    const all = computeTeamVsTeam(games);
     const key = (t) => pairKey(t.a, t.b);
+    const teams = tvtPlayer ? all.filter((t) => t.a === tvtPlayer || t.b === tvtPlayer) : all;
+    if (!teams.length) return '<p class="empty-hint">Engir leikir.</p>';
+    const met = new Set();
+    teams.forEach((t) => t.opps.forEach((o) => met.add(key(o))));
+    const cols = tvtPlayer ? all.filter((c) => met.has(key(c))) : all;
     const two = (t) => `${escapeHtml(rosterName(t.a))}<br>${escapeHtml(rosterName(t.b))}`;
     const cls = (w, l) => (w > l ? 'tvt-up' : w < l ? 'tvt-down' : 'tvt-even');
     const rows = teams.map((t) => {
       const byKey = {};
       t.opps.forEach((o) => { byKey[key(o)] = o; });
-      const cells = teams.map((c) => {
+      const cells = cols.map((c) => {
         if (key(c) === key(t)) return '<td class="tvt-self">—</td>';
         const o = byKey[key(c)];
         return o ? `<td class="${cls(o.wins, o.losses)}">${o.wins}–${o.losses}</td>` : '<td class="tvt-none">·</td>';
@@ -2151,19 +2160,44 @@
       </tr>`;
     }).join('');
     return `
-      <h3 class="stats-subhead">Lið á móti liðum</h3>
-      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Sigrar–töp liðsins í línunni á móti liðinu í dálkinum. Skrollaðu til hliðar.</p>
       <div class="tvt-scroll">
         <table class="tvt-table">
           <thead><tr>
             <th class="tvt-team-cell">Lið</th>
             <th class="tvt-total">Alls</th>
-            ${teams.map((c) => `<th>${two(c)}</th>`).join('')}
+            ${cols.map((c) => `<th>${two(c)}</th>`).join('')}
           </tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
     `;
+  }
+
+  function teamVsTeamHtml(games) {
+    tvtGames = games || [];
+    const teams = computeTeamVsTeam(tvtGames);
+    if (!teams.length) return '';
+    const ids = [...new Set(teams.flatMap((t) => [t.a, t.b]))]
+      .sort((x, y) => rosterName(x).localeCompare(rosterName(y), 'is'));
+    if (tvtPlayer && !ids.includes(tvtPlayer)) tvtPlayer = '';
+    return `
+      <h3 class="stats-subhead">Lið á móti liðum</h3>
+      <select id="tvt-player" class="rc-input" style="width:auto;min-width:150px;text-align:left;margin:0 0 8px;" aria-label="Sýna lið leikmanns">
+        <option value="">Allir leikmenn</option>
+        ${ids.map((id) => `<option value="${escapeHtml(id)}" ${id === tvtPlayer ? 'selected' : ''}>${escapeHtml(rosterName(id))}</option>`).join('')}
+      </select>
+      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Sigrar–töp liðsins í línunni á móti liðinu í dálkinum. Skrollaðu til hliðar.</p>
+      <div id="tvt-box">${teamVsTeamTable(tvtGames)}</div>
+    `;
+  }
+
+  function wireTeamVsTeam(root) {
+    const sel = root.querySelector('#tvt-player');
+    if (!sel) return;
+    sel.addEventListener('change', () => {
+      tvtPlayer = sel.value;
+      document.getElementById('tvt-box').innerHTML = teamVsTeamTable(tvtGames);
+    });
   }
 
   function renderSeasonStats(seasonAgg) {
@@ -2357,6 +2391,7 @@
       ${freeRidersHtml}
     `;
     wireHoddiSegs(box);
+    wireTeamVsTeam(box);
   }
 
   document.getElementById('load-stats-btn').addEventListener('click', async () => {

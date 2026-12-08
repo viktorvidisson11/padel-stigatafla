@@ -242,7 +242,6 @@
 
   .tvt-scroll {
     overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
     margin: 0 -4px;
   }
 
@@ -269,9 +268,11 @@
   }
 
   .tvt-table .tvt-team-cell {
+    position: -webkit-sticky;
     position: sticky;
+    box-shadow: 4px 0 6px -4px rgba(0, 0, 0, 0.45);
     left: 0;
-    z-index: 1;
+    z-index: 2;
     background: var(--surface);
     text-align: left;
     font-weight: 600;

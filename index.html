@@ -1982,7 +1982,7 @@
   // Höddi filter per table: 0 = allir, 1 = án Hödda í liði (games where
   // he was your partner don't count for you), 2 = án Hödda alveg (no game
   // he played in counts for anyone). In 1 and 2 Höddi has no row.
-  const hoddiMode = { win: 0, points: 0, pairs: 0, achilles: 0 };
+  const hoddiMode = { win: 0, points: 0, pairs: 0, achilles: 0, tvt: 0 };
 
   function hoddiCounts(g, id, hid, mode) {
     if (!hid || !mode) return true;
@@ -2130,7 +2130,11 @@
     const teams = {};
     const ensure = (team) => {
       const key = pairKey(team[0], team[1]);
-      if (!teams[key]) teams[key] = { key, a: team[0], b: team[1], wins: 0, losses: 0, opps: {} };
+      if (!teams[key]) {
+        // Names in alphabetical order, so a team always reads the same.
+        const [a, b] = [team[0], team[1]].sort((x, y) => rosterName(x).localeCompare(rosterName(y), 'is'));
+        teams[key] = { key, a, b, wins: 0, losses: 0, opps: {} };
+      }
       return teams[key];
     };
     (games || []).forEach((g) => {
@@ -2155,10 +2159,20 @@
   let tvtPlayer = '';
   let tvtGames = [];
 
+  // Höddi filter: 1 = his teams get no row (games against them still
+  // count for everyone else), 2 = every game he played is dropped.
+  function tvtFilteredGames(games) {
+    const hid = hoddiRosterId();
+    if (!hid || hoddiMode.tvt !== 2) return games;
+    return games.filter((g) => !g.winners.includes(hid) && !g.losers.includes(hid));
+  }
+
   function teamVsTeamTable(games) {
-    const all = computeTeamVsTeam(games);
+    const all = computeTeamVsTeam(tvtFilteredGames(games));
     const key = (t) => pairKey(t.a, t.b);
-    const teams = tvtPlayer ? all.filter((t) => t.a === tvtPlayer || t.b === tvtPlayer) : all;
+    const hid = hoddiMode.tvt === 1 ? hoddiRosterId() : null;
+    const rowTeams = hid ? all.filter((t) => t.a !== hid && t.b !== hid) : all;
+    const teams = tvtPlayer ? rowTeams.filter((t) => t.a === tvtPlayer || t.b === tvtPlayer) : rowTeams;
     if (!teams.length) return '<p class="empty-hint">Engir leikir.</p>';
     const met = new Set();
     teams.forEach((t) => t.opps.forEach((o) => met.add(key(o))));
@@ -2197,16 +2211,19 @@
     tvtGames = games || [];
     const teams = computeTeamVsTeam(tvtGames);
     if (!teams.length) return '';
+    const hid = hoddiMode.tvt ? hoddiRosterId() : null;
     const ids = [...new Set(teams.flatMap((t) => [t.a, t.b]))]
+      .filter((id) => id !== hid)
       .sort((x, y) => rosterName(x).localeCompare(rosterName(y), 'is'));
     if (tvtPlayer && !ids.includes(tvtPlayer)) tvtPlayer = '';
     return `
       <h3 class="stats-subhead">Lið á móti liðum</h3>
+      ${hoddiSeg('tvt')}
       <select id="tvt-player" class="rc-input" style="width:auto;min-width:150px;text-align:left;margin:0 0 8px;" aria-label="Sýna lið leikmanns">
         <option value="">Allir leikmenn</option>
         ${ids.map((id) => `<option value="${escapeHtml(id)}" ${id === tvtPlayer ? 'selected' : ''}>${escapeHtml(rosterName(id))}</option>`).join('')}
       </select>
-      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Sigrar–töp liðsins í línunni á móti liðinu í dálkinum. Skrollaðu til hliðar.</p>
+      <p class="empty-hint" style="margin:0 0 6px;font-size:0.78rem;">Sigrar–töp liðsins í línunni á móti liðinu í dálkinum. Skrollaðu til hliðar.${hoddiMode.tvt === 1 ? ' Lið með Hödda fá ekki línu.' : hoddiHint('tvt')}</p>
       <div id="tvt-box">${teamVsTeamTable(tvtGames)}</div>
     `;
   }

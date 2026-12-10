@@ -908,6 +908,7 @@
       <input type="number" id="rc-input" class="rc-input" min="1" max="99" value="15" inputmode="numeric">
     </div>
     <button class="apply-btn" id="apply-setup-btn" type="button">Búa til leikjaplan</button>
+    <button class="btn reshuffle" id="loser-stays-btn" type="button" style="width:100%;margin-top:8px;" hidden>Loser stays</button>
     <div class="toolbar" id="fixed-mode-btns" hidden>
       <button class="btn reshuffle" id="fixed-plan-btn" type="button">Leikjaplan</button>
       <button class="btn reshuffle" id="fixed-winner-btn" type="button">Winner stays</button>
@@ -1248,6 +1249,77 @@
     return { schedule: outSchedule, results: outResults };
   }
 
+  // "Loser stays" (rotating players, not fixed teams): the first game is
+  // four random available players, the rest queue up in random order.
+  // After each game the losing pair stays on court, the winners go to the
+  // back of the queue, and the two at the front of the queue (who have
+  // waited longest) come in against the losers. Like winner stays, the
+  // schedule always ends one round past the last decided game and is
+  // re-derived after every result or attendance change. Someone marked
+  // away keeps their place in the queue but is skipped over.
+  function startLoserStays(active) {
+    const s = active.slice().sort(() => Math.random() - 0.5);
+    if (s.length < 4) return [];
+    return [{ round: 1, teamA: [s[0], s[1]], teamB: [s[2], s[3]], rest: s.slice(4) }];
+  }
+
+  // Queue + staying losers after replaying every decided round up to and
+  // including `upto`. Undecided rounds in between never happened.
+  function loserStaysQueue(schedule, results, upto, playerCount) {
+    const first = schedule[0];
+    const onFirst = new Set([...first.teamA, ...first.teamB]);
+    let queue = first.rest.filter((p) => !onFirst.has(p));
+    for (let p = 0; p < playerCount; p++) {
+      if (!onFirst.has(p) && !queue.includes(p)) queue.push(p);
+    }
+    let stay = [];
+    for (let i = 0; i <= upto; i++) {
+      const res = results[i];
+      if (res !== 'A' && res !== 'B') continue;
+      const r = schedule[i];
+      const playing = [...r.teamA, ...r.teamB];
+      stay.filter((p) => !playing.includes(p)).forEach((p) => queue.push(p));
+      queue = queue.filter((p) => !playing.includes(p));
+      const winners = res === 'A' ? r.teamA : r.teamB;
+      const losers = res === 'A' ? r.teamB : r.teamA;
+      winners.forEach((p) => queue.push(p));
+      stay = losers.slice();
+    }
+    return { queue, stay };
+  }
+
+  function nextLoserStaysRound(schedule, results, upto, playerCount, departed, roundNo) {
+    const ok = (p) => !(departed && departed[p]);
+    const { queue, stay } = loserStaysQueue(schedule, results, upto, playerCount);
+    const staying = stay.filter(ok);
+    const waiting = queue.filter(ok);
+    const inc = waiting.slice(0, 4 - staying.length);
+    if (staying.length + inc.length < 4) return null;
+    const four = [...staying, ...inc];
+    return { round: roundNo, teamA: [four[0], four[1]], teamB: [four[2], four[3]], rest: waiting.slice(inc.length) };
+  }
+
+  function syncLoserStays(schedule, results, finished, departed, playerCount) {
+    const ok = (p) => !(departed && departed[p]);
+    let last = -1;
+    results.forEach((r, i) => { if (r === 'A' || r === 'B') last = i; });
+    if (last === -1 && !finished) {
+      const first = schedule[0];
+      const firstOk = first && [...first.teamA, ...first.teamB].every(ok);
+      const active = Array.from({ length: playerCount }, (_, i) => i).filter(ok);
+      const outSchedule = firstOk ? [first] : startLoserStays(active);
+      return { schedule: outSchedule, results: outSchedule.map(() => null) };
+    }
+    const keep = finished && last >= 0 ? last + 1 : Math.max(last + 1, Math.min(1, schedule.length));
+    const outSchedule = schedule.slice(0, keep);
+    const outResults = results.slice(0, keep);
+    if (!finished && last >= 0) {
+      const next = nextLoserStaysRound(outSchedule, outResults, last, playerCount, departed, outSchedule.length + 1);
+      if (next) { outSchedule.push(next); outResults.push(null); }
+    }
+    return { schedule: outSchedule, results: outResults };
+  }
+
   // ---- State -------------------------------------------------------------
   //
   // `players`/`rosterIds` are parallel arrays indexed exactly like the
@@ -1270,6 +1342,7 @@
       results: [],
       finished: false,
       fixedTeams: null,
+      loserStays: false,
     };
   }
 
@@ -1315,6 +1388,7 @@
       results: raw.results,
       finished: !!raw.finished,
       fixedTeams: sanitizeFixedTeams(raw.fixedTeams, raw.playerCount, raw.schedule.length),
+      loserStays: !!raw.loserStays,
     };
   }
 
@@ -1463,6 +1537,7 @@
       results: Array(Math.max(state.schedule.length, 1)).fill(null),
       finished: false,
       fixedTeams: null,
+      loserStays: false,
     });
     await populateHistoryDropdown();
   }
@@ -2622,7 +2697,18 @@
     return schedule;
   }
 
+  function isLoserStays() {
+    return !!state.loserStays && !state.fixedTeams;
+  }
+
+  // Re-derives the pending next game for both "stays" modes.
   function applyWinnerStays() {
+    if (isLoserStays()) {
+      const out = syncLoserStays(state.schedule, state.results, state.finished, state.departed, state.playerCount);
+      state.schedule = renumber(out.schedule);
+      state.results = out.results;
+      return;
+    }
     if (!isWinnerStays()) return;
     const k = fixedStart();
     const out = syncWinnerStays(fixedTeamList(state.fixedTeams), state.schedule.slice(k),
@@ -2723,13 +2809,14 @@
 
     const r = state.schedule[nextIdx];
     const restHtml = r.rest.length
-      ? `<p class="rest-line">Hvílir: <strong>${escapeHtml(restLabel(r.rest))}</strong></p>`
+      ? `<p class="rest-line">${isLoserStays() ? 'Biðröð' : 'Hvílir'}: <strong>${escapeHtml(restLabel(r.rest))}</strong></p>`
       : '';
+    const modeLabel = isWinnerStays() ? ' · Winner stays' : isLoserStays() ? ' · Loser stays' : '';
     section.innerHTML = `
       <div class="card next-card">
         <div class="next-header">
           <h2 class="label">Næsti leikur</h2>
-          <span class="next-round-num">${isWinnerStays() ? `Leikur ${r.round} · Winner stays` : `Leikur ${r.round} / ${state.schedule.length}`}</span>
+          <span class="next-round-num">${modeLabel ? `Leikur ${r.round}${modeLabel}` : `Leikur ${r.round} / ${state.schedule.length}`}</span>
         </div>
         ${restHtml}
         <div class="teams">
@@ -2811,7 +2898,7 @@
 
   function renderAll() {
     document.getElementById('app-wrap').classList.toggle('locked', isLocked());
-    document.getElementById('add-games-toolbar').hidden = isWinnerStays();
+    document.getElementById('add-games-toolbar').hidden = isWinnerStays() || isLoserStays();
     renderNewTeamsToolbar();
     renderNext();
     renderStandings();
@@ -2920,6 +3007,7 @@
     panel.hidden = !fixedOn;
     document.getElementById('apply-setup-btn').hidden = fixedOn && teamCount === 3;
     document.getElementById('fixed-mode-btns').hidden = !(fixedOn && teamCount === 3);
+    document.getElementById('loser-stays-btn').hidden = fixedOn || count < 5;
     if (!fixedOn) return;
 
     // Drop selections for players no longer attending (or slots beyond
@@ -3124,7 +3212,10 @@
     state.playerCount = totalCount;
     state.departed = Array.from({ length: totalCount }, (_, i) => lateIndexSet.has(i));
     state.fixedTeams = fixedTeams;
-    if (fixedTeams && fixedTeams.mode === 'winner') {
+    state.loserStays = !fixedTeams && fixedMode === 'loser';
+    if (state.loserStays) {
+      state.schedule = startLoserStays(initialActive);
+    } else if (fixedTeams && fixedTeams.mode === 'winner') {
       state.schedule = startWinnerStays(fixedTeamList(fixedTeams), state.departed);
     } else if (fixedTeams) {
       state.schedule = appendFixedPlanRounds(fixedTeamList(fixedTeams), [], roundCount, state.departed);
@@ -3179,10 +3270,13 @@
   armWithConfirm(document.getElementById('apply-setup-btn'), 'Ertu viss? Eyðir úrslitum', () => doApplySetup('plan'), hasResults);
   armWithConfirm(document.getElementById('fixed-plan-btn'), 'Ertu viss?', () => doApplySetup('plan'), hasResults);
   armWithConfirm(document.getElementById('fixed-winner-btn'), 'Ertu viss?', () => doApplySetup('winner'), hasResults);
+  armWithConfirm(document.getElementById('loser-stays-btn'), 'Ertu viss? Eyðir úrslitum', () => doApplySetup('loser'), hasResults);
 
   armWithConfirm(document.getElementById('reshuffle-btn'), 'Ertu viss? Smelltu aftur', () => {
     if (state.fixedTeams) state.fixedTeams.start = 0;
-    if (isWinnerStays()) {
+    if (isLoserStays()) {
+      state.schedule = startLoserStays(activePlayerIndices());
+    } else if (isWinnerStays()) {
       state.schedule = startWinnerStays(fixedTeamList(state.fixedTeams), state.departed);
     } else if (state.fixedTeams) {
       state.schedule = appendFixedPlanRounds(fixedTeamList(state.fixedTeams), [], state.schedule.length, state.departed);
@@ -3300,6 +3394,12 @@
     if (manualTeamA.length !== 2 || manualTeamB.length !== 2) return;
     const rest = Array.from({ length: state.playerCount }, (_, i) => i)
       .filter((i) => !manualTeamA.includes(i) && !manualTeamB.includes(i));
+    // Loser stays: a hand-entered game replaces the pending next game.
+    if (isLoserStays()) {
+      while (state.schedule.length && state.results[state.results.length - 1] === null) {
+        state.schedule.pop(); state.results.pop();
+      }
+    }
     state.schedule.push({ round: state.schedule.length + 1, rest, teamA: [...manualTeamA], teamB: [...manualTeamB] });
     state.results.push(null);
     state.finished = false;
@@ -3382,6 +3482,7 @@
       ? startWinnerStays(teams, state.departed)
       : appendFixedPlanRounds(teams, [], roundCount, state.departed);
     state.fixedTeams = fixedTeams;
+    state.loserStays = false;
     state.schedule = renumber(state.schedule.slice(0, k).concat(tail));
     state.results = state.results.slice(0, k).concat(tail.map(() => null));
     state.finished = false;

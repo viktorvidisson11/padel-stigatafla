@@ -1257,9 +1257,14 @@
   // schedule always ends one round past the last decided game and is
   // re-derived after every result or attendance change. Someone marked
   // away keeps their place in the queue but is skipped over.
-  function startLoserStays(active) {
-    const s = active.slice().sort(() => Math.random() - 0.5);
+  // `pair`: two players who start the night together as a team (the
+  // group's wish: Daði & Leifur), when both are available.
+  function startLoserStays(active, pair) {
+    let s = active.slice().sort(() => Math.random() - 0.5);
     if (s.length < 4) return [];
+    if (pair && pair.length === 2 && pair.every((p) => s.includes(p))) {
+      s = [...pair, ...s.filter((p) => !pair.includes(p))];
+    }
     return [{ round: 1, teamA: [s[0], s[1]], teamB: [s[2], s[3]], rest: s.slice(4) }];
   }
 
@@ -1299,7 +1304,13 @@
     return { round: roundNo, teamA: [four[0], four[1]], teamB: [four[2], four[3]], rest: waiting.slice(inc.length) };
   }
 
-  function syncLoserStays(schedule, results, finished, departed, playerCount) {
+  const LOSER_START_PAIR = ['Daði', 'Leifur'];
+  function loserStartPair(players) {
+    const idx = LOSER_START_PAIR.map((n) => (players || []).indexOf(n));
+    return idx.every((i) => i !== -1) ? idx : null;
+  }
+
+  function syncLoserStays(schedule, results, finished, departed, playerCount, players) {
     const ok = (p) => !(departed && departed[p]);
     let last = -1;
     results.forEach((r, i) => { if (r === 'A' || r === 'B') last = i; });
@@ -1307,7 +1318,7 @@
       const first = schedule[0];
       const firstOk = first && [...first.teamA, ...first.teamB].every(ok);
       const active = Array.from({ length: playerCount }, (_, i) => i).filter(ok);
-      const outSchedule = firstOk ? [first] : startLoserStays(active);
+      const outSchedule = firstOk ? [first] : startLoserStays(active, loserStartPair(players));
       return { schedule: outSchedule, results: outSchedule.map(() => null) };
     }
     const keep = finished && last >= 0 ? last + 1 : Math.max(last + 1, Math.min(1, schedule.length));
@@ -2704,7 +2715,7 @@
   // Re-derives the pending next game for both "stays" modes.
   function applyWinnerStays() {
     if (isLoserStays()) {
-      const out = syncLoserStays(state.schedule, state.results, state.finished, state.departed, state.playerCount);
+      const out = syncLoserStays(state.schedule, state.results, state.finished, state.departed, state.playerCount, state.players);
       state.schedule = renumber(out.schedule);
       state.results = out.results;
       return;
@@ -3214,7 +3225,7 @@
     state.fixedTeams = fixedTeams;
     state.loserStays = !fixedTeams && fixedMode === 'loser';
     if (state.loserStays) {
-      state.schedule = startLoserStays(initialActive);
+      state.schedule = startLoserStays(initialActive, loserStartPair(state.players));
     } else if (fixedTeams && fixedTeams.mode === 'winner') {
       state.schedule = startWinnerStays(fixedTeamList(fixedTeams), state.departed);
     } else if (fixedTeams) {
@@ -3275,7 +3286,7 @@
   armWithConfirm(document.getElementById('reshuffle-btn'), 'Ertu viss? Smelltu aftur', () => {
     if (state.fixedTeams) state.fixedTeams.start = 0;
     if (isLoserStays()) {
-      state.schedule = startLoserStays(activePlayerIndices());
+      state.schedule = startLoserStays(activePlayerIndices(), loserStartPair(state.players));
     } else if (isWinnerStays()) {
       state.schedule = startWinnerStays(fixedTeamList(state.fixedTeams), state.departed);
     } else if (state.fixedTeams) {

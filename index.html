@@ -1399,7 +1399,7 @@
       results: raw.results,
       finished: !!raw.finished,
       fixedTeams: sanitizeFixedTeams(raw.fixedTeams, raw.playerCount, raw.schedule.length),
-      loserStays: !!raw.loserStays,
+      loserStays: !!raw.loserStays || !!(raw.fixedTeams && raw.fixedTeams.loserStays),
     };
   }
 
@@ -1427,6 +1427,14 @@
   // keeps working solo if the network or Firestore itself is unavailable.
   // When a shared session is connected, the same write also goes to
   // Firestore so every other device sees it live.
+  // Firestore rules only allow a fixed set of session keys, so `loserStays`
+  // is stored inside `fixedTeams` (which is null in loser-stays mode).
+  function toDoc(st) {
+    const { loserStays, ...rest } = st;
+    if (loserStays && !rest.fixedTeams) rest.fixedTeams = { loserStays: true };
+    return rest;
+  }
+
   function persist() {
     let ok = true;
     try {
@@ -1435,7 +1443,7 @@
       ok = false;
     }
     if (db && currentSessionId) {
-      updateDoc(sessionDocRef(currentSessionId), state)
+      updateDoc(sessionDocRef(currentSessionId), toDoc(state))
         .then(() => setStatus('Í beinni', true))
         .catch((e) => {
           setStatus(ok ? 'Vistað í þessum síma (samst. mistókst)' : 'Vistun mistókst', false);
@@ -1505,7 +1513,7 @@
   }
 
   async function createNewSession(seedState) {
-    const ref = await addDoc(collection(db, 'sessions'), { ...seedState, createdAt: Date.now() });
+    const ref = await addDoc(collection(db, 'sessions'), { ...toDoc(seedState), createdAt: Date.now() });
     await setDoc(metaDocRef(), { sessionId: ref.id });
     subscribeToSession(ref.id);
   }
@@ -1661,7 +1669,7 @@
     try {
       const seed = sanitize(snapshot);
       const ref = await addDoc(collection(db, 'sessions'), {
-        ...seed,
+        ...toDoc(seed),
         createdAt: snapshot.createdAt || Date.now(),
       });
       await addDoc(collection(db, 'auditLog'), {
